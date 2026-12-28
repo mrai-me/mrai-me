@@ -54,4 +54,4 @@ jobs:
           BACKUP_INCLUDE_FORKS: ${{ inputs.include_forks }}
           BACKUP_FORCE: ${{ inputs.force }}
           BACKUP_REPOS: ${{ inputs.repos }}
-        run: go run .
+        run: go run ./backup
