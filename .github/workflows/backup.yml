@@ -1,0 +1,57 @@
+name: Backup repositories to R2
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      visibility:
+        description: Repositories to back up
+        type: choice
+        options:
+          - all
+          - public
+          - private
+        default: all
+      include_forks:
+        description: Include forked repositories
+        type: boolean
+        default: true
+      force:
+        description: Ignore size schedule and unchanged checks
+        type: boolean
+        default: false
+      repos:
+        description: Comma-separated repository names (optional)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r2-repository-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Back up repositories
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          BACKUP_PRIVATE_REPOS: ${{ secrets.BACKUP_PRIVATE_REPOS }}
+          BACKUP_OWNER: mrai-me
+          BACKUP_VISIBILITY: ${{ inputs.visibility || 'all' }}
+          BACKUP_INCLUDE_FORKS: ${{ inputs.include_forks }}
+          BACKUP_FORCE: ${{ inputs.force }}
+          BACKUP_REPOS: ${{ inputs.repos }}
+        run: go run .
