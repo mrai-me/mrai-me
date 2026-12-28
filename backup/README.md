@@ -27,6 +27,8 @@ GitHub Actions workflow that mirrors public and private repositories owned by
   only new git objects are uploaded as an incremental bundle.
 - Bundles are compacted into a fresh full bundle after a size-dependent number
   of increments. Old bundles are deleted after the new state is safely stored.
+- Repository names are masked as `<owner>/******` in logs, including error
+  messages, so public Actions logs do not reveal repository names.
 
 ## Backup cadence
 

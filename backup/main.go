@@ -43,7 +43,21 @@ type target struct {
 	deployKey string
 }
 
-func (t target) fullName() string { return t.owner + "/" + t.name }
+func (t target) fullName() string   { return t.owner + "/" + t.name }
+func (t target) maskedName() string { return maskRepoName(t.fullName()) }
+
+const maskedRepoName = "******"
+
+func maskRepoName(full string) string {
+	if owner, _, ok := strings.Cut(full, "/"); ok {
+		return owner + "/" + maskedRepoName
+	}
+	return maskedRepoName
+}
+
+func redactRepo(t target, text string) string {
+	return strings.ReplaceAll(text, t.fullName(), t.maskedName())
+}
 func (t target) cloneURL() string {
 	if t.private {
 		return "git@github.com:" + t.fullName() + ".git"
@@ -81,7 +95,7 @@ func main() {
 			os.Exit(2)
 		}
 		if err := runRestore(context.Background(), os.Args[2], os.Args[3]); err != nil {
-			slog.Error("restore failed", "err", err)
+			slog.Error("restore failed", "err", redactRepoArg(os.Args[2], err.Error()))
 			os.Exit(1)
 		}
 		return
@@ -298,8 +312,9 @@ func runBackup(ctx context.Context, cfg backupConfig) error {
 	var errs []error
 	for _, t := range targets {
 		if err := backupRepo(ctx, r2c, t, knownHosts, cfg.force); err != nil {
-			slog.Error("repository backup failed", "repo", t.fullName(), "err", err)
-			errs = append(errs, fmt.Errorf("%s: %w", t.fullName(), err))
+			msg := redactRepo(t, err.Error())
+			slog.Error("repository backup failed", "repo", t.maskedName(), "err", msg)
+			errs = append(errs, fmt.Errorf("%s: %s", t.maskedName(), msg))
 		}
 	}
 	return errors.Join(errs...)
@@ -387,16 +402,16 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 				return err
 			}
 			if maps.Equal(st.Refs, refs) {
-				slog.Info("unchanged", "repo", t.fullName())
+				slog.Info("unchanged", "repo", t.maskedName())
 				return nil
 			}
 			if st.SizeKB > 0 && time.Since(st.LastBackupAt) < intervalForSize(st.SizeKB) {
-				slog.Info("not due", "repo", t.fullName(), "next_after", intervalForSize(st.SizeKB).String())
+				slog.Info("not due", "repo", t.maskedName(), "next_after", intervalForSize(st.SizeKB).String())
 				return nil
 			}
 		} else {
 			if st.PushedAt == t.pushedAt {
-				slog.Info("unchanged", "repo", t.fullName())
+				slog.Info("unchanged", "repo", t.maskedName())
 				return nil
 			}
 			sizeKB := t.sizeKB
@@ -404,7 +419,7 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 				sizeKB = st.SizeKB
 			}
 			if time.Since(st.LastBackupAt) < intervalForSize(sizeKB) {
-				slog.Info("not due", "repo", t.fullName(), "next_after", intervalForSize(sizeKB).String())
+				slog.Info("not due", "repo", t.maskedName(), "next_after", intervalForSize(sizeKB).String())
 				return nil
 			}
 		}
@@ -449,7 +464,7 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 		if err := saveState(ctx, r2c, stKey, st); err != nil {
 			return err
 		}
-		slog.Info("unchanged refs", "repo", t.fullName())
+		slog.Info("unchanged refs", "repo", t.maskedName())
 		return nil
 	}
 
@@ -477,8 +492,8 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 		if err := saveState(ctx, r2c, stKey, newState); err != nil {
 			return err
 		}
-		deleteBundleKeys(ctx, r2c, oldKeys)
-		slog.Info("empty repository recorded", "repo", t.fullName())
+		deleteBundleKeys(ctx, r2c, oldKeys, t)
+		slog.Info("empty repository recorded", "repo", t.maskedName())
 		return nil
 	}
 
@@ -492,7 +507,7 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 		if err := saveState(ctx, r2c, stKey, newState); err != nil {
 			return err
 		}
-		slog.Info("refs updated", "repo", t.fullName(), "refs", len(refs), "old_refs", len(oldTips))
+		slog.Info("refs updated", "repo", t.maskedName(), "refs", len(refs), "old_refs", len(oldTips))
 		return nil
 	}
 	stamp := now.Format("20060102T150405Z")
@@ -514,9 +529,9 @@ func backupRepo(ctx context.Context, r2c *r2Client, t target, knownHosts string,
 	}
 	if kind == "full" {
 		oldKeys = slices.DeleteFunc(oldKeys, func(k string) bool { return k == bundleKey })
-		deleteBundleKeys(ctx, r2c, oldKeys)
+		deleteBundleKeys(ctx, r2c, oldKeys, t)
 	}
-	slog.Info("backed up", "repo", t.fullName(), "kind", kind,
+	slog.Info("backed up", "repo", t.maskedName(), "kind", kind,
 		"bytes", uploadedBytes, "increments", len(newState.Increments), "old_refs", len(oldTips))
 	return nil
 }
@@ -591,15 +606,23 @@ func createBundle(ctx context.Context, env []string, mirrorDir, path string, old
 	return nil
 }
 
-func deleteBundleKeys(ctx context.Context, r2c *r2Client, keys []string) {
+func deleteBundleKeys(ctx context.Context, r2c *r2Client, keys []string, t target) {
 	for _, key := range keys {
 		if key == "" {
 			continue
 		}
 		if err := r2c.deleteObject(ctx, key); err != nil {
-			slog.Warn("delete old bundle failed", "key", key, "err", err)
+			slog.Warn("delete old bundle failed", "key", redactRepo(t, key), "err", redactRepo(t, err.Error()))
 		}
 	}
+}
+
+func redactRepoArg(repoArg, text string) string {
+	if !strings.Contains(repoArg, "/") {
+		repoArg = "mrai-me/" + repoArg
+	}
+	parts := strings.SplitN(repoArg, "/", 2)
+	return strings.ReplaceAll(text, parts[0]+"/"+parts[1], maskRepoName(parts[0]+"/"+parts[1]))
 }
 
 func lsRemotePrivate(ctx context.Context, t target, knownHosts string) (map[string]string, error) {
@@ -787,6 +810,6 @@ func runRestore(ctx context.Context, repoArg, dest string) error {
 			return err
 		}
 	}
-	slog.Info("restored", "repo", st.Repo, "destination", dest, "refs", len(st.Refs))
+	slog.Info("restored", "repo", maskRepoName(st.Repo), "destination", dest, "refs", len(st.Refs))
 	return nil
 }
